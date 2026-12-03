@@ -60,8 +60,11 @@ def create_app(engine: BorealisEngine, served_model_name: str, use_cudagraph: bo
         if req.stream:
             raise HTTPException(status_code=400, detail="stream=true is not enabled; pass stream=false")
         msgs = [{"role": m.role, "content": m.content} for m in req.messages]
-        async with gen_lock:
-            res = await asyncio.to_thread(engine.generate_chat, msgs, req.max_tokens, req.temperature, req.top_p, use_cudagraph)
+        try:
+            async with gen_lock:
+                res = await asyncio.to_thread(engine.generate_chat, msgs, req.max_tokens, req.temperature, req.top_p, use_cudagraph)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
             "object": "chat.completion",
@@ -85,8 +88,11 @@ def create_app(engine: BorealisEngine, served_model_name: str, use_cudagraph: bo
     async def completions(req: CompletionRequest) -> dict[str, Any]:
         if req.stream:
             raise HTTPException(status_code=400, detail="stream=true is not enabled; pass stream=false")
-        async with gen_lock:
-            res = await asyncio.to_thread(engine.generate, req.prompt, req.max_tokens, use_cudagraph, req.temperature, req.top_p)
+        try:
+            async with gen_lock:
+                res = await asyncio.to_thread(engine.generate, req.prompt, req.max_tokens, use_cudagraph, req.temperature, req.top_p)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
             "id": f"cmpl-{uuid.uuid4().hex[:24]}",
             "object": "text_completion",

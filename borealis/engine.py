@@ -32,6 +32,37 @@ from borealis.kernels.moe_fp8 import FP8Experts
 DEFAULT_GLOBAL_SPARSITY = {5: 0.93, 11: 0.96, 17: 0.90, 23: 0.83, 29: 0.755}
 
 
+def encode_prompt_ids(tokenizer: Any, prompt: str) -> list[int]:
+    """Encode prompt string with a single leading BOS token (no duplicate BOS on chat templates)."""
+    ids = tokenizer.encode(prompt, add_special_tokens=False)
+    bos_id = tokenizer.bos_token_id
+    if bos_id is not None and (not ids or ids[0] != int(bos_id)):
+        ids = [int(bos_id)] + ids
+    return ids
+
+
+def collect_stop_token_ids(
+    tokenizer: Any,
+    generation_config: Any = None,
+    extra: set[int] | None = None,
+) -> set[int]:
+    """Collect EOS and Gemma 4 turn-stop token IDs from generation_config and tokenizer."""
+    stops = set(extra) if extra is not None else set()
+    if generation_config is not None:
+        cfg_eos = getattr(generation_config, "eos_token_id", None)
+        if isinstance(cfg_eos, int):
+            stops.add(cfg_eos)
+        elif isinstance(cfg_eos, (list, tuple, set)):
+            stops.update(int(t) for t in cfg_eos)
+    if getattr(tokenizer, "eos_token_id", None) is not None:
+        stops.add(int(tokenizer.eos_token_id))
+    for tok_str in ("<turn|>", "<end_of_turn>"):
+        tid = tokenizer.convert_tokens_to_ids(tok_str)
+        if isinstance(tid, int) and tid >= 0:
+            stops.add(tid)
+    return stops
+
+
 @dataclass
 class GenerationResult:
     text: str
@@ -211,7 +242,7 @@ class BorealisEngine:
     ) -> GenerationResult:
         """Run Triton prefill and optional CUDA-Graph decode."""
         if isinstance(prompt, str):
-            ids = [self.tokenizer.bos_token_id] + self.tokenizer.encode(prompt, add_special_tokens=False)
+            ids = encode_prompt_ids(self.tokenizer, prompt)
             prompt_ids = torch.tensor([ids], dtype=torch.long, device=self.device)
         else:
             prompt_ids = prompt.to(self.device)
@@ -238,17 +269,19 @@ class BorealisEngine:
                 return si.gather(-1, torch.multinomial(sp, num_samples=1))
             return torch.multinomial(probs, num_samples=1)
 
-        stops = set(stop_token_ids) if stop_token_ids is not None else set()
-        if self.tokenizer.eos_token_id is not None:
-            stops.add(int(self.tokenizer.eos_token_id))
-        eot = self.tokenizer.convert_tokens_to_ids("<end_of_turn>")
-        if isinstance(eot, int) and eot >= 0:
-            stops.add(eot)
+        stops = collect_stop_token_ids(self.tokenizer, getattr(self.model, "generation_config", None), stop_token_ids)
 
         pos_p = torch.arange(t_p, device=self.device).unsqueeze(0)
         torch.cuda.synchronize()
         t_start = time.perf_counter()
-        out0 = self.model(input_ids=prompt_ids, position_ids=pos_p, cache_position=pos_p[0], past_key_values=cache, use_cache=True)
+        out0 = self.model(
+            input_ids=prompt_ids,
+            position_ids=pos_p,
+            cache_position=pos_p[0],
+            past_key_values=cache,
+            use_cache=True,
+            logits_to_keep=1,
+        )
         next_tok = _sample(out0.logits[:, -1, :])
         torch.cuda.synchronize()
         t_ttft = time.perf_counter()

@@ -192,13 +192,17 @@ def save_nf4_checkpoint(
     (out / QUANT_CONFIG_FILENAME).write_text(json.dumps(quant_cfg, indent=2), encoding="utf-8")
 
     card = (
-        f"---\nbase_model: {base_model_id}\nlibrary_name: borealis2-triton\ntags:\n"
-        f"- norwegian\n- gemma4\n- moe\n- nf4\n- awq\n---\n\n"
-        f"# Borealis 2 (26B-A4B) — NF4 + AWQ ({quant_cfg['total_size_gb']:.2f} GB)\n\n"
+        f"---\nbase_model: {base_model_id}\nlibrary_name: borealis2-triton\n"
+        f"license: other\nlicense_name: nb-license-1.0\n"
+        f"license_link: https://huggingface.co/{base_model_id}\n"
+        f"tags:\n- norwegian\n- gemma4\n- moe\n- nf4\n- awq\n---\n\n"
+        f"# Borealis 2 (26B-A4B) NF4 + AWQ ({quant_cfg['total_size_gb']:.2f} GiB)\n\n"
         f"4-bit Clipped NF4 + AWQ routed-expert quantization of [`{base_model_id}`](https://huggingface.co/{base_model_id})\n"
         f"by NbAiLab (Nasjonalbiblioteket AI Lab). Embeddings, routers, shared layers, and all 30 attention layers stay in BF16.\n\n"
-        f"- **VRAM:** ~17.0 GB direct load (fits 24 GB NVIDIA GPUs)\n"
-        f"- **NorEval v1.3 (8 balanced NB+NN tasks):** 66.97% vs 71.72% BF16 (93.4% retention)\n\n"
+        f"> **Notice:** Derived from a preview model under **nb-license-1.0** (Apache 2.0 plus Norwegian press/data use restrictions).\n"
+        f"> The base model is a preview release and is not safety-aligned. See the base model card for full terms.\n\n"
+        f"- **VRAM:** ~17.0 GiB direct load (fits 24 GiB NVIDIA GPUs)\n"
+        f"- **NorEval v1.3 (8 NB+NN tasks):** 66.97% vs 71.72% BF16 (93.4% retention)\n\n"
         f"```python\n"
         f"from borealis import BorealisEngine\n\n"
         f"engine = BorealisEngine.from_pretrained(\"<repo-or-local-dir>\")\n"

@@ -115,14 +115,14 @@ def main() -> None:
     parser.add_argument("--served-model-name", default="borealis2-26b-a4b")
     parser.add_argument("--quant", default="auto", choices=["auto", "bf16", "fp8", "nf4", "nf4_awq"])
     parser.add_argument("--max-cache-len", type=int, default=8192)
-    parser.add_argument("--no-sparse-prefill", action="store_true")
+    parser.add_argument("--enable-sparse-prefill", action="store_true", help="Experimental sparse prefill for prompts >= 4096 tokens")
     parser.add_argument("--no-cudagraph", action="store_true")
-    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
 
     engine = BorealisEngine.from_pretrained(
-        args.model, max_cache_len=args.max_cache_len, enable_sparse_prefill=not args.no_sparse_prefill, quant=args.quant
+        args.model, max_cache_len=args.max_cache_len, enable_sparse_prefill=args.enable_sparse_prefill, quant=args.quant
     )
     if not args.no_cudagraph:
         _ = engine.generate("Hei", max_new_tokens=4, use_cudagraph=True)

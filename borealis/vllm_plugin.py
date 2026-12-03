@@ -16,7 +16,7 @@ from borealis.kernels.attention import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_GLOBAL_SPARSITY = {5: 0.93, 11: 0.96, 17: 0.90, 23: 0.83, 29: 0.755}
-MIN_SPARSE_PREFILL_LEN = int(os.environ.get("BOREALIS_PRISM_MIN_LEN", "256"))
+MIN_SPARSE_PREFILL_LEN = int(os.environ.get("BOREALIS_PRISM_MIN_LEN", "4096"))
 BLOCK_SIZE = 64
 _REGISTERED = False
 

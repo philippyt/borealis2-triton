@@ -51,7 +51,7 @@ class BorealisEngine:
         model_id: str = DEFAULT_MODEL_ID,
         max_cache_len: int = 4096,
         global_sparsity: dict[int, float] | None = None,
-        enable_sparse_prefill: bool = True,
+        enable_sparse_prefill: bool = False,
         enable_fused_moe: bool = True,
         quant: str = "auto",
         awq_gamma: float = 0.5,
@@ -99,7 +99,9 @@ class BorealisEngine:
         self._g_mask_full: torch.Tensor | None = None
         self._g_mask_sw: torch.Tensor | None = None
         self._g_logits: torch.Tensor | None = None
-        self._sw_kv_len: int = 1024
+        text_cfg = getattr(self.model.config, "text_config", self.model.config)
+        self._sliding_window = int(getattr(text_cfg, "sliding_window", 1024) or 1024)
+        self._sw_kv_len: int = self._sliding_window
 
     @classmethod
     def from_pretrained(cls, repo_or_dir: str | Path, **kwargs: Any) -> "BorealisEngine":
@@ -120,10 +122,10 @@ class BorealisEngine:
 
         def _hybrid_triton_sdpa(module, query, key, value, attention_mask, dropout=0.0, scaling=None, sliding_window=None, **kwargs):
             t_q, t_k = int(query.shape[2]), int(key.shape[2])
-            if engine.enable_sparse_prefill and t_q == t_k and t_q >= 256 and (t_q % 64 == 0):
+            if engine.enable_sparse_prefill and t_q == t_k and t_q >= 4096 and (t_q % 64 == 0):
                 scale = float(scaling if scaling is not None else 1.0)
                 if getattr(module, "layer_type", None) != "full_attention":
-                    o = triton_sliding_window_attention(query, key, value, window=int(sliding_window or 1024), scale=scale)
+                    o = triton_sliding_window_attention(query, key, value, window=int(sliding_window or engine._sliding_window), scale=scale)
                     return o.transpose(1, 2).contiguous(), None
                 sp = float(engine.global_sparsity.get(int(module.layer_idx), 0.90))
                 if sp > 0.0:
@@ -262,7 +264,7 @@ class BorealisEngine:
             if self._sw_kv_len < self.max_cache_len:
                 self._g_mask_sw[..., : min(t_p, self._sw_kv_len)] = 0.0
             else:
-                self._g_mask_sw[..., max(0, t_p - 1024) : t_p] = 0.0
+                self._g_mask_sw[..., max(0, t_p - self._sliding_window) : t_p] = 0.0
 
         for step in range(1, max_new_tokens):
             if gen_ids[-1] in stops:
@@ -278,8 +280,8 @@ class BorealisEngine:
                     self._g_mask_sw[0, 0, 0, cur_pos % self._sw_kv_len] = 0.0
                 else:
                     self._g_mask_sw[0, 0, 0, cur_pos] = 0.0
-                    if cur_pos >= 1024:
-                        self._g_mask_sw[0, 0, 0, cur_pos - 1024] = neg_inf
+                    if cur_pos >= self._sliding_window:
+                        self._g_mask_sw[0, 0, 0, cur_pos - self._sliding_window] = neg_inf
                 self._graph.replay()
                 next_tok = _sample(self._g_logits)
             else:

@@ -1,77 +1,72 @@
 # borealis2-triton
 
-PyTorch + Triton inference runtime, FP8 and NF4+AWQ MoE quantization, OpenAI-compatible serving, and an experimental `vLLM 0.34+` sparse-prefill attention plugin for **Borealis 2 (26B-A4B)**.
+Quantization recipes (`compressed-tensors` for stock `vLLM`) and a hackable PyTorch + Triton research runtime for **Borealis 2 (26B-A4B)**.
 
 Built on top of [`NbAiLab/borealis2-26b-a4b-preview`](https://huggingface.co/NbAiLab/borealis2-26b-a4b-preview) by **NbAiLab (Nasjonalbiblioteket AI Lab)** and Google's Gemma 4 architecture.
 
 ## Which build should I use?
 
-These builds complement the official [`NbAiLab/borealis2-26b-a4b-preview-gguf`](https://huggingface.co/NbAiLab/borealis2-26b-a4b-preview-gguf) releases rather than replacing them:
+For production serving, use stock **vLLM** with the `compressed-tensors` checkpoints exported by `scripts/`. Use the PyTorch + Triton runtime in `borealis/` when you want to hack on kernels or inspect hidden states in Python.
 
 | If you want... | Recommended build |
 | :--- | :--- |
-| Local chat in LM Studio, Ollama, or `llama.cpp` (Windows / Mac / AMD) | Official HF GGUF (`Q4_K_M` / `Q6_K`) |
-| Near-lossless PyTorch GPU serving on 64-80 GiB NVIDIA GPUs (H100 / A100-80GB)* | **`FP8 MoE`** (`26.86 GiB` resident, indistinguishable from BF16 on NorEval) |
-| Direct ~17 GiB PyTorch loading or interpretability on a 24 GiB NVIDIA GPU | **`NF4+AWQ`** (`17.03 GiB` peak load, `93.4%` NorEval retention) |
-| Experimental sparse prefill on `vLLM 0.34+` (single-request fresh prefill >= 4096 tokens) | **`vLLM 0.34+`** (`BF16` + `CUSTOM` Prism plugin) |
-
-*\*Note: `quant="fp8"` currently loads BF16 first and quantizes in-place (~52 GiB load peak) until a direct-load FP8 checkpoint export is added. Only `NF4+AWQ` supports direct low-VRAM loading today.*
+| Production `vLLM` serving on 32-80 GiB NVIDIA GPUs (RTX 5090, L40S, H100) | **`FP8-Dynamic`** (`compressed-tensors`, `26.37 GiB`, `98.9%` NorEval retention) |
+| Production `vLLM` serving on a single 24 GiB NVIDIA GPU (RTX 3090 / 4090 / L4) | **`W4A16-GPTQ`** (`compressed-tensors`, `17.51 GiB`, `97.7%` NorEval retention) |
+| Local chat in LM Studio, Ollama, or `llama.cpp` (Windows / Mac / AMD) | Official [`NbAiLab/borealis2-26b-a4b-preview-gguf`](https://huggingface.co/NbAiLab/borealis2-26b-a4b-preview-gguf) |
+| Hackable PyTorch runtime, custom Triton kernels, or experimental Prism plugin | **`borealis/`** in this repo (`NF4+AWQ` `17.03 GiB`, `93.4%` retention) |
 
 ## Benchmarks (NorEval v1.3)
 
-Measured on a single **NVIDIA H100 80GB** with [NorEval v1.3](https://github.com/ltgoslo/noreval/releases/tag/v1.3) (`apply_chat_template=True`, `add_bos_token=True`, sparse prefill off, 8 Bokmål + Nynorsk multiple-choice tasks, `--limit 250` per task). All quantized builds keep embeddings, routers, shared/dense layers, and all 30 attention layers in BF16; only the 128 routed MoE experts are quantized.
+Measured on a single **NVIDIA H100 80GB** with [NorEval v1.3](https://github.com/ltgoslo/noreval/releases/tag/v1.3) (`apply_chat_template=True`, `add_bos_token=True`, `--limit 250` per task). All quantized builds keep embeddings, `lm_head`, MoE routers, vision/audio towers, and all 30 attention layers (`self_attn`) in BF16. Several Nynorsk splits contain 57-95 items, so overall standard error is roughly +-1.37 points.
 
-| Build | Resident VRAM | NRK Quiz (NB / NN) | NorCSQA (NB / NN) | NorOBQA (NB / NN) | NorTruthfulQA (NB / NN) | Bokmål Avg | Nynorsk Avg | Overall | Retention | H100 Decode (BS=1 CG) |
-| :--- | ---: | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: |
-| **BF16** | `48.07 GiB` | `61.6 / 55.2` | `78.0 / 71.6` | `83.2 / 70.0` | `75.2 / 79.0` | `74.50%` | `68.93%` | **`71.72%`** | `100.0%` | `65.8 tok/s` |
-| **FP8 MoE** | `26.86 GiB` | `62.0 / 54.0` | `77.2 / 70.5` | `82.8 / 72.2` | `74.4 / 79.0` | `74.10%` | `68.92%` | **`71.51%`** | **`99.7%`** | `66.7 tok/s` |
-| **Direct NF4+AWQ** | `17.03 GiB` | `60.4 / 54.4` | `72.4 / 68.4` | `74.0 / 56.7` | `74.0 / 75.4` | `70.20%` | `63.73%` | **`66.97%`** | **`93.4%`** | `54.9-61.8 tok/s` |
+### Stock `vLLM 0.34.0` (`compressed-tensors`, zero custom code)
 
-- Several Nynorsk splits are small (~57-95 items), so overall stderr is roughly +-1.3 pts: FP8's -0.21 diff is within noise (indistinguishable from BF16), while NF4+AWQ's -4.75 drop is real.
-- Direct `NF4+AWQ` checkpoints load via meta-device initialization in **`5.97 s`** with **`17.03 GiB` peak VRAM** (18.29 GB, no 52 GiB load spike).
-- FP8 experts store `float8_e4m3fn` weights and upcast to `fp32` inside the Triton decode kernel (weight-only FP8 storage, not FP8 Tensor Core matmuls).
-- Decode speeds above are single-request H100 80GB measurements (overhead-bound, not memory-bandwidth-bound).
-- Triton kernels require Linux + NVIDIA CUDA (tested on Hopper H100). Not supported on Apple Silicon.
+| Build | Disk Size | NRK Quiz (NB / NN) | NorCSQA (NB / NN) | NorOBQA (NB / NN) | NorTruthfulQA (NB / NN) | Bokmål Avg | Nynorsk Avg | Overall (stderr) | Retention | H100 BS=1 / BS=8 |
+| :--- | ---: | :---: | :---: | :---: | :---: | ---: | ---: | :---: | ---: | :---: |
+| **BF16 (base)** | `48.07 GiB` | `62.0 / 54.4` | `76.8 / 70.5` | `83.2 / 71.1` | `75.6 / 75.4` | `74.40%` | `67.87%` | **`71.14%`** (+-1.36) | `100.0%` | `201.6 / 1,126.3 tok/s` |
+| **FP8-Dynamic** | `26.37 GiB` | `62.4 / 55.6` | `76.0 / 70.5` | `81.6 / 66.7` | `74.8 / 75.4` | `73.70%` | `67.06%` | **`70.38%`** (+-1.37) | **`98.9%`** | `183.7 / 1,196.3 tok/s` |
+| **W4A16-GPTQ (g=64)** | `17.51 GiB` | `63.2 / 54.8` | `71.2 / 68.4` | `78.4 / 65.6` | `75.6 / 79.0` | `72.10%` | `66.93%` | **`69.52%`** (+-1.37) | **`97.7%`** | `208.7 / 1,396.5 tok/s` |
+
+- `FP8-Dynamic` is within 1 standard error of BF16 (statistically indistinguishable).
+- `W4A16-GPTQ` uses `group_size=64` so it divides Gemma 4's `moe_intermediate_size=704` evenly (`704 / 64 = 11`), calibrated on mixed Bokmål and Nynorsk text/chat.
+- Both load directly in stock `vLLM` with no `--quantization` flag and no custom plugin.
+
+### Hackable PyTorch + Triton Runtime (`borealis/`, `HFLM`)
+
+| Build | Resident VRAM | Bokmål Avg | Nynorsk Avg | Overall | Retention | H100 BS=1 CG |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **BF16** | `48.07 GiB` | `74.50%` | `68.93%` | **`71.72%`** | `100.0%` | `65.8 tok/s` |
+| **FP8 MoE** *(weight-only storage, fp32 Triton math)* | `26.86 GiB` | `74.10%` | `68.92%` | **`71.51%`** | **`99.7%`** | `66.7 tok/s` |
+| **Direct NF4+AWQ** *(5.97 s direct load)* | `17.03 GiB` | `70.20%` | `63.73%` | **`66.97%`** | **`93.4%`** | `54.9-61.8 tok/s` |
 
 ## Quickstart
 
+**1. Reproduce the stock-`vLLM` `compressed-tensors` checkpoints (`llm-compressor`):**
+```bash
+python scripts/quantize_fp8_dynamic.py --output-dir ./borealis2-26b-a4b-FP8-Dynamic
+python scripts/quantize_w4a16.py --output-dir ./borealis2-26b-a4b-W4A16-GPTQ
+python scripts/eval_vllm_noreval.py --model ./borealis2-26b-a4b-W4A16-GPTQ --out w4a16_noreval.json
+```
+
+**2. Serve with stock `vLLM`:**
+```bash
+vllm serve ./borealis2-26b-a4b-FP8-Dynamic --dtype bfloat16 --max-model-len 32768
+vllm serve ./borealis2-26b-a4b-W4A16-GPTQ --dtype bfloat16 --max-model-len 16384
+```
+
+**3. Use the hackable PyTorch + Triton runtime (`borealis/`):**
 ```bash
 pip install -e ".[triton]"
-```
-
-**Python / Hugging Face direct load:**
-```python
-from borealis import BorealisEngine
-
-# Accepts either a Hugging Face repo ID or a local 17 GiB NF4+AWQ checkpoint directory
-engine = BorealisEngine.from_pretrained("./borealis2-26b-a4b-nf4-awq")
-res = engine.generate("Forklar kort hovudtrekka i den norske Grunnlova av 1814:", max_new_tokens=128)
-print(res.text)
-```
-
-**Export a direct-load 17 GiB NF4+AWQ checkpoint:**
-```bash
 python -m borealis.checkpoint export --output-dir ./borealis2-26b-a4b-nf4-awq
-```
-
-**OpenAI-compatible server (binds to `127.0.0.1:8000` by default):**
-```bash
 python -m borealis.serve --model ./borealis2-26b-a4b-nf4-awq --port 8000
-```
-
-**Experimental `vLLM 0.34+` sparse-prefill plugin (triggers on fresh prefills >= 4096 tokens):**
-```bash
-vllm serve NbAiLab/borealis2-26b-a4b-preview --dtype bfloat16 --attention-config.backend CUSTOM
 ```
 
 ## Layout
 
-- `borealis/engine.py`: `BorealisEngine` (`from_pretrained`, `save_pretrained`, `generate`, `generate_chat`, CUDA Graphs; sparse prefill off by default)
-- `borealis/checkpoint.py`: sharded safetensors exporter and direct 17 GiB meta-device loader
-- `borealis/serve.py`: OpenAI-compatible FastAPI server (`/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/health`)
-- `borealis/vllm_plugin.py`: experimental `BorealisPrismAttentionBackend` registered via `vllm.general_plugins`
-- `borealis/kernels/`: Triton kernels (`attention.py`, `moe_bf16.py`, `moe_fp8.py`, `moe_nf4.py`)
-- `benchmarks/`: reproducible NorEval v1.3 (`noreval.py`) and uncached vLLM prefill (`vllm_prefill.py`) scripts
+- `scripts/`: `llm-compressor` recipes (`quantize_fp8_dynamic.py`, `quantize_w4a16.py`) and stock-`vLLM` NorEval runner (`eval_vllm_noreval.py`)
+- `borealis/`: PyTorch + Triton research runtime (`engine.py`, `checkpoint.py`, `serve.py`, experimental `vllm_plugin.py`, and `kernels/`)
+- `benchmarks/`: NorEval and uncached vLLM prefill benchmarks
+- `tests/`: CPU unit tests (`pytest`)
 
 ## Credits and Model Terms
 
